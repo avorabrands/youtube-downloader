@@ -21,7 +21,7 @@
 
   /** aiTool({ id, name, desc, icon, server, fields:[{name,label,type,placeholder,rows,items,def}], button }) */
   function aiTool(o) {
-    tool({ cat: "ai", ...o, render(root) {
+    tool({ cat: "ai", ...o, needsMac: true, render(root) {
       const field = (f) => {
         const label = `<div class="label">${esc(f.label)}</div>`;
         if (f.type === "area") return label + `<textarea class="prose" name="${f.name}" placeholder="${esc(f.placeholder || "")}" style="min-height:${(f.rows || 4) * 24}px"></textarea>`;

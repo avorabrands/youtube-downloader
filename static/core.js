@@ -80,7 +80,9 @@ const CATS = [
   { id: "ai", name: "AI writing", desc: "Titles, descriptions and more, written by Claude." },
 ];
 const TOOLS = [];
-function tool(def) { TOOLS.push(def); return def; }
+/** On the public (static) site, tools that need the Mac's local server are left out. */
+const STATIC_SITE = !!window.STATIC_SITE;
+function tool(def) { if (!(STATIC_SITE && def.needsMac)) TOOLS.push(def); return def; }
 const catName = (id) => (CATS.find((c) => c.id === id) || {}).name || id;
 
 /* ---------------- routing & pages ---------------- */
@@ -98,8 +100,8 @@ function renderHome(main, query = "") {
     return;
   }
   main.innerHTML = `<h1>Everyday <span>Toolkit</span></h1>
-    <p class="sub">${TOOLS.length} free tools that run on your own computer. No sign-up, no uploads to the internet.</p>
-    <div class="chips">${CATS.map((c) => `<a class="chip" href="#/c/${c.id}">${esc(c.name)} <small>${TOOLS.filter((t) => t.cat === c.id).length}</small></a>`).join("")}</div>
+    <p class="sub">${TOOLS.length} free tools${STATIC_SITE ? " that run right in your browser" : " that run on your own computer"}. No sign-up, and your files never leave your device.</p>
+    <div class="chips">${CATS.filter((c) => TOOLS.some((t) => t.cat === c.id)).map((c) => `<a class="chip" href="#/c/${c.id}">${esc(c.name)} <small>${TOOLS.filter((t) => t.cat === c.id).length}</small></a>`).join("")}</div>
     ${CATS.map((c) => {
       const list = TOOLS.filter((t) => t.cat === c.id);
       if (!list.length) return "";
@@ -209,6 +211,7 @@ const QLABELS = { 4320: "8K", 2160: "4K", 1440: "2K", 1080: "Full HD", 720: "HD"
 function downloaderTool(o) {
   return tool({
     ...o,
+    needsMac: true,
     render(root) {
       root.innerHTML = `<form class="row"><input type="url" placeholder="${esc(o.placeholder || "Paste a link…")}" required>
           <button type="submit">${o.mode === "images" ? "Download" : "Get " + (o.mode === "audio" ? "audio" : "video")}</button></form>
@@ -362,6 +365,7 @@ function dropZone(spec, onChange) {
 function fileTool(o) {
   return tool({
     ...o,
+    needsMac: true,
     render(root) {
       root.innerHTML = `<div class="card"><div class="drops"></div><div class="opts"></div>
         <button class="go">Convert</button><div class="prog"></div></div>${o.note ? `<div class="notice">${o.note}</div>` : ""}

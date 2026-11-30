@@ -115,7 +115,7 @@
         $(".thumbs", root).innerHTML = sizes.map(([k, l]) => {
           const src = `https://i.ytimg.com/vi/${id}/${k}.jpg`;
           return `<figure><img src="${src}" alt="" referrerpolicy="no-referrer"><figcaption>${l}
-            <a class="btn small" href="/api/thumb?url=${encodeURIComponent(src)}&name=${id}-${k}">Save</a></figcaption></figure>`;
+            <a class="btn small" ${STATIC_SITE ? `href="${src}" target="_blank" rel="noopener"` : `href="/api/thumb?url=${encodeURIComponent(src)}&name=${id}-${k}"`}>${STATIC_SITE ? "Open" : "Save"}</a></figcaption></figure>`;
         }).join("");
         $$(".thumbs img", root).forEach((img) => img.onload = () => {
           if (img.naturalWidth === 120 && !img.src.endsWith("/default.jpg")) img.closest("figure").remove(); // size doesn't exist
@@ -123,7 +123,7 @@
       };
     } });
 
-  tool({ id: "youtube-title-description-extractor", cat: "youtube", icon: "T", name: "YouTube Title & Description Extractor",
+  tool({ id: "youtube-title-description-extractor", cat: "youtube", needsMac: true, icon: "T", name: "YouTube Title & Description Extractor",
     desc: "Copy a video's title, description and tags in one click.",
     render(root) {
       root.innerHTML = `<form class="row"><input type="url" placeholder="${YT}" required><button>Extract</button></form><div class="status msg"></div><div class="res"></div>`;
@@ -140,7 +140,7 @@
       };
     } });
 
-  tool({ id: "youtube-channel-stats", cat: "youtube", icon: "📊", name: "YouTube Channel Stats",
+  tool({ id: "youtube-channel-stats", cat: "youtube", needsMac: true, icon: "📊", name: "YouTube Channel Stats",
     desc: "See a channel's subscribers and how its latest 50 videos are doing.",
     render(root) {
       root.innerHTML = `<form class="row"><input type="url" placeholder="https://www.youtube.com/@channel" required><button>Get stats</button></form>
@@ -242,7 +242,7 @@
       draw();
     } });
 
-  tool({ id: "youtube-seo-score-checker", cat: "youtube", icon: "SEO", name: "YouTube SEO Score Checker",
+  tool({ id: "youtube-seo-score-checker", cat: "youtube", needsMac: true, icon: "SEO", name: "YouTube SEO Score Checker",
     desc: "Score a video's title, description, tags and hashtags, with tips to improve them.",
     render(root) {
       root.innerHTML = `<form class="row"><input type="url" placeholder="${YT}" required><button>Check</button></form>
