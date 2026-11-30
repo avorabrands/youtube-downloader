@@ -25,16 +25,32 @@ def normalize_url(url):
     return url
 
 
+# When YouTube blocks the server, it sometimes still answers as one of its other apps.
+YOUTUBE_FALLBACK_CLIENTS = ["tv_simply", "web_safari", "mweb", "tv", "android_vr", "web_embedded"]
+
+
 def extract(url, flat=False, playlist_end=None):
     import yt_dlp  # noqa: PLC0415
     opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": not flat}
     if flat:
         opts.update(extract_flat="in_playlist", playlistend=playlist_end or 50)
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.sanitize_info(ydl.extract_info(url, download=False))
-    except Exception as e:  # noqa: BLE001
-        raise ValueError(friendly_error(str(e)))
+    is_youtube = re.search(r"(youtube\.com|youtu\.be)/", url) is not None
+    attempts = [None] + (YOUTUBE_FALLBACK_CLIENTS if is_youtube else [])
+    last = None
+    for client in attempts:
+        o = dict(opts)
+        if client:
+            o["extractor_args"] = {"youtube": {"player_client": [client]}}
+        try:
+            with yt_dlp.YoutubeDL(o) as ydl:
+                info = ydl.sanitize_info(ydl.extract_info(url, download=False))
+            info["_client"] = client or "default"
+            return info
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if "sign in to confirm" not in str(e).lower() and "bot" not in str(e).lower():
+                break  # a different problem; other clients won't help
+    raise ValueError(friendly_error(str(last)))
 
 
 class JSONHandler(BaseHTTPRequestHandler):
