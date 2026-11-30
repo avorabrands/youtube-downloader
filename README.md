@@ -3,6 +3,10 @@
 A small local website for downloading YouTube videos at any available resolution
 (144p up to 4K/8K) or as MP3 audio, with an estimated file size for each choice.
 
+It also has audio/video converters (all done locally with ffmpeg):
+MP4 → MP3, MP3 → MP4, Add music to video, GIF → MP4, MKV → MP4, MOV → MP4, WebP → MP4.
+Converted files go to `~/Downloads/YouTube/Converted`.
+
 Runs on your own computer only (127.0.0.1). It is not meant to be hosted publicly.
 
 ## Setup (macOS)

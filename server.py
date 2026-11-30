@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local YouTube downloader website.
+"""Local YouTube downloader + audio/video converters website.
 
 Run:  python3 server.py     then open http://127.0.0.1:8765
 Needs yt-dlp and ffmpeg (brew install yt-dlp ffmpeg).
@@ -16,11 +16,17 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import mimetypes
 from urllib.parse import parse_qs, quote, urlparse
+
+import converters
 
 HOST, PORT = "127.0.0.1", 8765
 HERE = Path(__file__).resolve().parent
 OUT_DIR = Path(os.environ.get("OUT_DIR", Path.home() / "Downloads" / "YouTube"))
+CONVERT_DIR = OUT_DIR / "Converted"
+UPLOAD_DIR = Path(tempfile.gettempdir()) / "ytdl-uploads"
+UPLOADS = {}  # upload id -> file path
 
 ENV = dict(os.environ)
 ENV["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + ENV.get("PATH", "")
@@ -170,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "Not ready"}, 404)
             path = Path(job["file"])
             self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
             self.send_header("Content-Length", str(path.stat().st_size))
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(path.name)}")
             self.end_headers()
@@ -179,7 +185,55 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json({"error": "Not found"}, 404)
 
+    def handle_upload(self):
+        q = parse_qs(urlparse(self.path).query)
+        name = re.sub(r"[^\w.\- ()]", "_", q.get("name", ["file"])[0]).strip(" .")[:120] or "file"
+        remaining = int(self.headers.get("Content-Length") or 0)
+        if remaining <= 0:
+            return self.send_json({"error": "Empty file"}, 400)
+        upload_id = uuid.uuid4().hex[:12]
+        folder = UPLOAD_DIR / upload_id
+        folder.mkdir(parents=True)
+        path = folder / name
+        with path.open("wb") as f:
+            while remaining > 0:
+                chunk = self.rfile.read(min(1 << 20, remaining))
+                if not chunk:
+                    break
+                f.write(chunk)
+                remaining -= len(chunk)
+        UPLOADS[upload_id] = path
+        self.send_json({"id": upload_id, "name": name, "size": path.stat().st_size})
+
+    def handle_convert(self):
+        data = self.read_json()
+        tool = data.get("tool")
+        if tool not in converters.TOOLS:
+            return self.send_json({"error": "Unknown tool"}, 400)
+        files = {}
+        for key in converters.TOOLS[tool]["inputs"]:
+            path = UPLOADS.get(str((data.get("files") or {}).get(key, "")))
+            if not path:
+                return self.send_json({"error": "Please add all the files first"}, 400)
+            files[key] = path
+        job_id = uuid.uuid4().hex[:12]
+        with JOBS_LOCK:
+            JOBS[job_id] = {"state": "starting", "percent": 0}
+        threading.Thread(
+            target=converters.run_convert,
+            args=(JOBS[job_id], tool, files, data.get("options") or {}, CONVERT_DIR, ENV),
+            daemon=True,
+        ).start()
+        self.send_json({"id": job_id})
+
     def do_POST(self):
+        try:
+            if self.path.startswith("/api/upload"):
+                return self.handle_upload()
+            if self.path == "/api/convert":
+                return self.handle_convert()
+        except Exception as e:  # noqa: BLE001
+            return self.send_json({"error": str(e)}, 500)
         if not YTDLP:
             return self.send_json({"error": "yt-dlp is not installed. Run: brew install yt-dlp"}, 500)
         try:
@@ -208,4 +262,5 @@ if __name__ == "__main__":
     print(f"Files are saved to {OUT_DIR}")
     if not YTDLP:
         print("WARNING: yt-dlp not found. Run: brew install yt-dlp")
+    shutil.rmtree(UPLOAD_DIR, ignore_errors=True)  # clear uploads from earlier runs
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
