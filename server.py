@@ -17,8 +17,11 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import mimetypes
+import urllib.request
+import zipfile
 from urllib.parse import parse_qs, quote, urlparse
 
+import ai_tools
 import converters
 
 HOST, PORT = "127.0.0.1", 8765
@@ -37,13 +40,33 @@ JOBS_LOCK = threading.Lock()
 PROG_RE = re.compile(r"^PROG\s*([\d.]+)%?\|(.*?)\|(.*)$")
 
 
-def run_info(url):
+def normalize_url(url):
+    """vimeo.com pages need a login, but the same video's player link doesn't."""
+    m = re.match(r"https?://(?:www\.)?vimeo\.com/(?:.*/)?(\d+)(?:/([0-9a-f]{6,}))?/?(?:[?#].*)?$", url)
+    if m:
+        return f"https://player.vimeo.com/video/{m.group(1)}" + (f"?h={m.group(2)}" if m.group(2) else "")
+    return url
+
+
+def friendly_error(stderr, fallback):
+    err = (stderr.strip().splitlines() or [fallback])[-1]
+    low = err.lower()
+    if "login" in low or "log in" in low or "cookies" in low or "private" in low or "rate-limit" in low:
+        return "This post is only shown to signed-in users, so it can't be downloaded without logging in. Public posts work."
+    if "drm" in low:
+        return "This video is copy-protected (DRM), so it can't be downloaded."
+    if "no video" in low:
+        return "There's no video in this post. Try the photo downloader for picture posts."
+    return re.sub(r"^ERROR:\s*(\[[^\]]+\]\s*)?(\S+:\s*)?", "", err)
+
+
+def run_info(url, with_sizes=True):
     out = subprocess.run(
         [YTDLP, "-J", "--no-playlist", "--no-warnings", "--", url],
-        capture_output=True, text=True, env=ENV, timeout=90,
+        capture_output=True, text=True, env=ENV, timeout=120,
     )
     if out.returncode != 0:
-        raise RuntimeError((out.stderr.strip().splitlines() or ["Could not read that link"])[-1])
+        raise RuntimeError(friendly_error(out.stderr, "Could not read that link"))
     info = json.loads(out.stdout)
     duration = info.get("duration") or 0
     heights = sorted(
@@ -56,7 +79,49 @@ def run_info(url):
         "thumbnail": info.get("thumbnail"),
         "duration": info.get("duration_string") or "",
         "heights": heights,
-        "sizes": estimate_sizes(out.stdout, heights, duration),
+        "sizes": estimate_sizes(out.stdout, heights, duration) if with_sizes else {},
+        # extra details used by the YouTube utility tools
+        "id": info.get("id"),
+        "site": info.get("extractor_key"),
+        "description": info.get("description") or "",
+        "tags": info.get("tags") or [],
+        "views": info.get("view_count"),
+        "likes": info.get("like_count"),
+        "comments": info.get("comment_count"),
+        "upload_date": info.get("upload_date"),
+        "channel_url": info.get("channel_url") or info.get("uploader_url"),
+        "followers": info.get("channel_follower_count"),
+        "seconds": duration,
+    }
+
+
+def run_channel(url):
+    """Channel stats from its most recent uploads (yt-dlp, no API key needed)."""
+    url = url.rstrip("/")
+    if "/@" in url or "/channel/" in url or "/c/" in url or "/user/" in url:
+        url = re.sub(r"/(videos|shorts|streams|featured|about)$", "", url) + "/videos"
+    out = subprocess.run(
+        [YTDLP, "-J", "--flat-playlist", "--playlist-end", "50", "--no-warnings", "--", url],
+        capture_output=True, text=True, env=ENV, timeout=120,
+    )
+    if out.returncode != 0:
+        raise RuntimeError((out.stderr.strip().splitlines() or ["Could not read that channel"])[-1])
+    info = json.loads(out.stdout)
+    videos = [
+        {"id": e.get("id"), "title": e.get("title"), "views": e.get("view_count"),
+         "duration": e.get("duration")}
+        for e in info.get("entries") or [] if e.get("id")
+    ]
+    thumbs = [t for t in info.get("thumbnails") or [] if t.get("url")]
+    avatar = next((t["url"] for t in thumbs if t.get("id") == "avatar_uncropped"), thumbs[-1]["url"] if thumbs else None)
+    return {
+        "name": info.get("channel") or info.get("uploader") or info.get("title"),
+        "handle": info.get("uploader_id"),
+        "url": info.get("channel_url") or url,
+        "followers": info.get("channel_follower_count"),
+        "description": info.get("description") or "",
+        "avatar": avatar,
+        "videos": videos,
     }
 
 
@@ -97,14 +162,49 @@ def format_args(quality):
 
 
 def build_cmd(url, quality):
-    tmpl = str(OUT_DIR / "%(title)s [%(height)sp].%(ext)s")
+    tmpl = str(OUT_DIR / "%(title).150B [%(height)sp].%(ext)s")
     base = [YTDLP, "--no-playlist", "--newline", "--progress",
             "--progress-template", "download:PROG %(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
             "--print", "after_move:FILE %(filepath)s"]
     if quality == "audio":
         return base + ["-x", "--audio-format", "mp3", "--audio-quality", "0",
-                       "-o", str(OUT_DIR / "%(title)s.%(ext)s"), "--", url]
+                       "-o", str(OUT_DIR / "%(title).150B.%(ext)s"), "--", url]
     return base + format_args(quality) + ["--merge-output-format", "mp4", "-o", tmpl, "--", url]
+
+
+GALLERY_DL = shutil.which("gallery-dl", path=ENV["PATH"])
+
+
+def run_images_job(job, url):
+    """Download all photos/videos of a post, story or highlight with gallery-dl."""
+    try:
+        tool = shutil.which("gallery-dl", path=ENV["PATH"])
+        if not tool:
+            raise RuntimeError("gallery-dl is not installed. Run: brew install gallery-dl")
+        job.update(state="downloading", percent=-1)
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [tool, "-D", tmp, "--filename", "{num:>02}_{filename}.{extension}"]
+            r = subprocess.run(cmd + ["--", url], capture_output=True, text=True, env=ENV, timeout=600)
+            got = sorted(p for p in Path(tmp).iterdir() if p.is_file())
+            if not got:
+                err = (r.stderr.strip().splitlines() or ["Nothing to download at that link"])[-1]
+                if "login" in err.lower() or "401" in err or "redirect" in err.lower():
+                    err = "This post is only shown to signed-in users, so it can't be downloaded without logging in. Public posts work."
+                raise RuntimeError(re.sub(r"^\[[^\]]*\]\s*\[?\w*\]?\s*", "", err))
+            OUT_DIR.mkdir(parents=True, exist_ok=True)
+            host = (urlparse(url).hostname or "post").replace("www.", "").split(".")[0]
+            slug = re.sub(r"[^\w-]", "", urlparse(url).path.strip("/").split("/")[-1])[:40] or "post"
+            if len(got) == 1:
+                out = converters.unique_path(OUT_DIR, f"{host} {slug}", got[0].suffix.lstrip("."))
+                shutil.copy(got[0], out)
+            else:
+                out = converters.unique_path(OUT_DIR, f"{host} {slug}", "zip")
+                with zipfile.ZipFile(out, "w") as z:
+                    for p in got:
+                        z.write(p, p.name)
+            job.update(state="done", percent=100, file=str(out), count=len(got))
+    except Exception as e:  # noqa: BLE001
+        job.update(state="error", error=str(e))
 
 
 def run_job(job_id, url, quality):
@@ -132,7 +232,7 @@ def run_job(job_id, url, quality):
         if proc.returncode == 0 and job.get("file"):
             job.update(state="done", percent=100)
         else:
-            job.update(state="error", error=last_err or "Download failed")
+            job.update(state="error", error=friendly_error(last_err, "Download failed"))
     except Exception as e:  # noqa: BLE001
         job.update(state="error", error=str(e))
 
@@ -149,6 +249,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def send_bytes(self, body, ctype, cache=True, disposition=None):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if not cache:
+            self.send_header("Cache-Control", "no-cache")
+        if disposition:
+            self.send_header("Content-Disposition", disposition)
+        self.end_headers()
+        self.wfile.write(body)
+
     def read_json(self):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}")
@@ -157,12 +268,30 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         if u.path in ("/", "/index.html"):
-            body = (HERE / "index.html").read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.send_bytes((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+        elif u.path.startswith("/static/"):
+            path = (HERE / u.path.lstrip("/")).resolve()
+            if not path.is_file() or (HERE / "static") not in path.parents:
+                return self.send_json({"error": "Not found"}, 404)
+            ctype = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            if ctype.startswith("text/") or ctype.endswith("javascript"):
+                ctype += "; charset=utf-8"
+            self.send_bytes(path.read_bytes(), ctype, cache=False)
+        elif u.path == "/api/thumb":
+            # Proxy YouTube thumbnails so the page can save them (browsers block cross-site downloads).
+            url = q.get("url", [""])[0]
+            host = urlparse(url).hostname or ""
+            if not (url.startswith("https://") and (host == "ytimg.com" or host.endswith(".ytimg.com"))):
+                return self.send_json({"error": "Only YouTube thumbnails"}, 400)
+            try:
+                with urllib.request.urlopen(url, timeout=20) as r:
+                    data, ctype = r.read(), r.headers.get("Content-Type", "image/jpeg")
+            except Exception:  # noqa: BLE001
+                return self.send_json({"error": "That thumbnail size isn't available"}, 404)
+            name = re.sub(r"[^\w.\-]", "_", q.get("name", ["thumbnail"])[0])[:80]
+            self.send_bytes(data, ctype, disposition=f"attachment; filename={name}.jpg")
+        elif u.path == "/api/ai/status":
+            self.send_json(ai_tools.status())
         elif u.path == "/api/status":
             job = JOBS.get(q.get("id", [""])[0])
             if not job:
@@ -211,8 +340,16 @@ class Handler(BaseHTTPRequestHandler):
         if tool not in converters.TOOLS:
             return self.send_json({"error": "Unknown tool"}, 400)
         files = {}
-        for key in converters.TOOLS[tool]["inputs"]:
-            path = UPLOADS.get(str((data.get("files") or {}).get(key, "")))
+        given = data.get("files") or {}
+        for key in converters.TOOLS[tool]:
+            if key.endswith("*"):  # several files
+                ids = given.get(key) if isinstance(given.get(key), list) else []
+                paths = [UPLOADS.get(str(i)) for i in ids]
+                if not paths or not all(paths):
+                    return self.send_json({"error": "Please add the files first"}, 400)
+                files[key] = paths
+                continue
+            path = UPLOADS.get(str(given.get(key, "")))
             if not path:
                 return self.send_json({"error": "Please add all the files first"}, 400)
             files[key] = path
@@ -232,6 +369,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.handle_upload()
             if self.path == "/api/convert":
                 return self.handle_convert()
+            if self.path == "/api/ai/key":
+                ai_tools.save_key(self.read_json().get("key"))
+                return self.send_json(ai_tools.status())
+            if self.path == "/api/ai":
+                data = self.read_json()
+                return self.send_json({"text": ai_tools.generate(str(data.get("tool")), data.get("fields") or {})})
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400)
         except Exception as e:  # noqa: BLE001
             return self.send_json({"error": str(e)}, 500)
         if not YTDLP:
@@ -240,9 +385,18 @@ class Handler(BaseHTTPRequestHandler):
             data = self.read_json()
             url = str(data.get("url", "")).strip()
             if not url.startswith(("http://", "https://")):
-                return self.send_json({"error": "Paste a full video link (https://…)"}, 400)
+                return self.send_json({"error": "Paste a full link, starting with https://"}, 400)
+            url = normalize_url(url)
             if self.path == "/api/info":
-                return self.send_json(run_info(url))
+                return self.send_json(run_info(url, data.get("sizes", True) is not False))
+            if self.path == "/api/channel":
+                return self.send_json(run_channel(url))
+            if self.path == "/api/images":
+                job_id = uuid.uuid4().hex[:12]
+                with JOBS_LOCK:
+                    JOBS[job_id] = {"state": "starting", "percent": -1}
+                threading.Thread(target=run_images_job, args=(JOBS[job_id], url), daemon=True).start()
+                return self.send_json({"id": job_id})
             if self.path == "/api/download":
                 quality = str(data.get("quality", "best"))
                 if quality not in ("best", "audio") and not quality.isdigit():
