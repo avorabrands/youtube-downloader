@@ -1,0 +1,6 @@
+{
+  "buildCommand": "python3 build_static.py",
+  "outputDirectory": "dist",
+  "installCommand": "",
+  "framework": null
+}
