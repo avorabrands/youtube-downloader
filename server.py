@@ -417,4 +417,12 @@ if __name__ == "__main__":
     if not YTDLP:
         print("WARNING: yt-dlp not found. Run: brew install yt-dlp")
     shutil.rmtree(UPLOAD_DIR, ignore_errors=True)  # clear uploads from earlier runs
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    try:
+        httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as e:
+        if e.errno == 48:  # address already in use
+            print(f"\nThe site is already running. Open http://{HOST}:{PORT}")
+            print(f"(To restart it, stop the other copy first: lsof -ti tcp:{PORT} | xargs kill)")
+            raise SystemExit(0)
+        raise
+    httpd.serve_forever()
