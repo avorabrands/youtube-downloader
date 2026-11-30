@@ -82,7 +82,7 @@ const CATS = [
 const TOOLS = [];
 /** On the public (static) site, tools that need the Mac's local server are left out. */
 const STATIC_SITE = !!window.STATIC_SITE;
-function tool(def) { if (!(STATIC_SITE && def.needsMac)) TOOLS.push(def); return def; }
+function tool(def) { TOOLS.push(def); return def; }
 const catName = (id) => (CATS.find((c) => c.id === id) || {}).name || id;
 
 /* ---------------- routing & pages ---------------- */
@@ -182,6 +182,14 @@ function progressUI(host) {
       if (s.pages > 1) text += ` · ${s.pages} pages in a zip`;
       this.show(text, 100); save.href = "/api/file?id=" + id; save.hidden = false;
     },
+    doneBlob(blob, name, inputSize, pages) {
+      let text = `Done — ${name} · ${human(blob.size, false)}`;
+      if (inputSize && blob.size < inputSize) text += ` (${Math.round((1 - blob.size / inputSize) * 100)}% smaller)`;
+      if (pages > 1) text += ` · ${pages} pages in a zip`;
+      this.show(text, 100);
+      if (save.href.startsWith("blob:")) URL.revokeObjectURL(save.href);
+      save.href = URL.createObjectURL(blob); save.download = name; save.hidden = false;
+    },
     fail(msg) { bar.hidden = true; status.className = "status error"; status.textContent = msg; },
   };
 }
@@ -220,6 +228,29 @@ function downloaderTool(o) {
         ${o.mode === "images" ? `<div class="prog"></div>` : ""}
         ${o.note ? `<div class="notice">${o.note}</div>` : ""}`;
       const form = $("form", root), input = $("input[type=url]", root), lookup = $(".lookup", root), card = $(".info", root);
+
+      if (STATIC_SITE) {
+        // Public site: the server only finds the media; the browser downloads it straight from the source.
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const btn = $("button", form); btn.disabled = true;
+          card.hidden = true; lookup.className = "status lookup"; lookup.textContent = "Reading the link… (can take 20 seconds)";
+          try {
+            const info = await api("/api/links", { url: input.value.trim(), mode: o.mode });
+            const items = info.downloads.filter((d) => o.mode !== "audio" || d.kind === "audio");
+            if (!items.length) throw new Error("No downloadable file found at that link.");
+            card.innerHTML = `${info.title ? `<div class="video">${info.thumbnail ? `<img src="${esc(info.thumbnail)}" alt="" referrerpolicy="no-referrer">` : ""}
+                <div><h3>${esc(info.title)}</h3><div class="meta">${esc([info.channel, info.duration].filter(Boolean).join(" · "))}</div></div></div>` : ""}
+              <div class="label">Downloads</div><div class="list">${items.map((d) => `<div class="item"><span><b>${esc(d.label)}</b>
+                <small class="meta">${esc([d.ext && d.ext.toUpperCase(), d.size ? human(d.size) : ""].filter(Boolean).join(" · "))}</small></span>
+                <a class="btn small" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer" download>Download</a></div>`).join("")}</div>
+              <div class="hint">If it opens in a new tab instead of downloading, right-click (or long-press) it and choose “Save video as…”. On the public site, picture and sound come as one file up to the best combined quality the site offers; the desktop version can merge separate HD/4K streams.</div>`;
+            card.hidden = false; lookup.textContent = "";
+          } catch (err) { lookup.className = "status lookup error"; lookup.textContent = err.message; }
+          btn.disabled = false;
+        });
+        return;
+      }
 
       if (o.mode === "images") {
         const ui = progressUI($(".prog", root));
@@ -369,7 +400,7 @@ function fileTool(o) {
     render(root) {
       root.innerHTML = `<div class="card"><div class="drops"></div><div class="opts"></div>
         <button class="go">Convert</button><div class="prog"></div></div>${o.note ? `<div class="notice">${o.note}</div>` : ""}
-        <p class="foot">Results are also saved to Downloads/YouTube/Converted.</p>`;
+        <p class="foot">${STATIC_SITE ? "Your files are processed in this browser and never uploaded." : "Results are also saved to Downloads/YouTube/Converted."}</p>`;
       const picked = {};
       const btn = $(".go", root);
       const update = () => {
@@ -384,6 +415,24 @@ function fileTool(o) {
       const ui = progressUI($(".prog", root));
       btn.addEventListener("click", async () => {
         btn.disabled = true; ui.reset();
+        const showText = (text) => {
+          ui.result.innerHTML = `<div class="label">Text found</div><pre class="out"></pre><div class="actions"><button class="soft small cp">Copy text</button></div>`;
+          $(".out", ui.result).textContent = text;
+          $(".cp", ui.result).onclick = (e) => copyText(text, e.target);
+        };
+        if (STATIC_SITE) {
+          // Public site: convert right here in the browser.
+          try {
+            const files = {};
+            o.inputs.forEach((i) => (files[i.multiple ? i.key + "*" : i.key] = picked[i.key]));
+            const inSize = o.inputs.flatMap((i) => (i.multiple ? picked[i.key] : [picked[i.key]])).reduce((n, f) => n + f.size, 0);
+            const r = await ENGINES[o.server](files, { ...readOptions(root, o.options), ...(o.fixed || {}) }, (t, p) => ui.show(t, p));
+            ui.doneBlob(r.blob, r.name, inSize, r.pages);
+            if (r.text) showText(r.text);
+          } catch (err) { console.error(err); ui.fail(err.message || "Conversion failed"); }
+          update();
+          return;
+        }
         try {
           const all = o.inputs.flatMap((i) => (i.multiple ? picked[i.key] : [picked[i.key]]));
           const total = all.reduce((n, f) => n + f.size, 0) || 1;
@@ -404,11 +453,7 @@ function fileTool(o) {
           ui.show("Starting…", 0);
           const { id } = await api("/api/convert", { tool: o.server, files: ids, options: { ...readOptions(root, o.options), ...(o.fixed || {}) } });
           const s = await pollJob(id, ui, (s) => (s.percent >= 0 ? `Working… ${s.percent.toFixed(0)}%` : "Working…"));
-          if (s && s.text) {
-            ui.result.innerHTML = `<div class="label">Text found</div><pre class="out"></pre><div class="actions"><button class="soft small cp">Copy text</button></div>`;
-            $(".out", ui.result).textContent = s.text;
-            $(".cp", ui.result).onclick = (e) => copyText(s.text, e.target);
-          }
+          if (s && s.text) showText(s.text);
         } catch (err) { ui.fail(err.message); }
         update();
       });

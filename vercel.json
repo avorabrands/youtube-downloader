@@ -2,5 +2,8 @@
   "buildCommand": "python3 build_static.py",
   "outputDirectory": "dist",
   "installCommand": "",
-  "framework": null
+  "framework": null,
+  "functions": {
+    "api/*.py": { "maxDuration": 60 }
+  }
 }

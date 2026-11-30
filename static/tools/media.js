@@ -66,7 +66,7 @@
   fileTool({ id: "image-converter", cat: "image", icon: "⇄", name: "Image Converter", server: "convert-image",
     desc: "Convert between JPG, PNG, WebP, HEIC, AVIF, GIF, TIFF, BMP and ICO.", inputs: one("Image", IMAGES),
     options: [{ type: "radio", name: "format", label: "Convert to", def: "jpg",
-      items: ["jpg", "png", "webp", "heic", "avif", "gif", "tiff", "bmp", "ico"].map((f) => [f, f.toUpperCase()]) }] });
+      items: ["jpg", "png", "webp", "heic", "avif", "gif", "tiff", "bmp", "ico"].filter((f) => !STATIC_SITE || !["heic", "avif", "tiff"].includes(f)).map((f) => [f, f.toUpperCase()]) }] });
   fileTool({ id: "image-compressor", cat: "image", icon: "⇲", name: "Image Compressor", server: "compress-image",
     desc: "Make photos much smaller with little visible difference.", inputs: one("Image", IMAGES),
     options: [{ type: "radio", name: "format", label: "Save as", def: "jpg", items: [["jpg", "JPG <small>works everywhere</small>"], ["webp", "WebP <small>smallest</small>"]] },

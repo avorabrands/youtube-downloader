@@ -1,27 +1,78 @@
-/* AI writing tools (Claude, via the local server and your own API key). */
+/* AI writing tools (Claude). Desktop: through the local server. Public site: straight from the
+   visitor's browser to Anthropic with their own key, which never leaves their browser except to Anthropic. */
 (() => {
+  const MODEL = "claude-opus-5-5";
+  const SDK = "https://esm.sh/@anthropic-ai/sdk@1.8.0";
+  const KEY_SLOT = "anthropic-api-key";
+  const getKey = () => { try { return localStorage.getItem(KEY_SLOT) || ""; } catch (_) { return ""; } };
+  const setKey = (k) => { try { k ? localStorage.setItem(KEY_SLOT, k) : localStorage.removeItem(KEY_SLOT); } catch (_) { /* private mode */ } };
+  let prompts = null;
+  const loadPrompts = async () => prompts || (prompts = await (await fetch("/static/ai-prompts.json")).json());
+
   function keyPanel(root, onReady) {
+    const where = STATIC_SITE ? "It's kept only in this browser and sent only to Anthropic." : "It's saved only on this Mac.";
     const box = h(`<div class="card keybox" hidden><b>Connect Claude</b>
       <p class="meta" style="margin:4px 0 10px">These tools use your own Anthropic API key (usage is billed to your Anthropic account).
-      Get one at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>. It's saved only on this Mac.</p>
+      Get one at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>. ${where}</p>
       <div class="row"><input type="password" class="k" placeholder="sk-ant-…" autocomplete="off"><button class="sv">Save key</button></div><div class="status kmsg"></div></div>`);
     root.prepend(box);
+    const forget = h(`<p class="foot"><button class="ghost forget" hidden>Forget my API key</button></p>`);
+    root.append(forget);
     const refresh = async () => {
+      if (STATIC_SITE) {
+        const has = !!getKey(); box.hidden = has; $(".forget", forget).hidden = !has; onReady(has); return;
+      }
       const s = await api("/api/ai/status");
       box.hidden = s.key && s.sdk;
       if (!s.sdk) $(".kmsg", box).innerHTML = `<span class="error">The AI tools need the Anthropic SDK. Start the site with <code>./start.sh</code>, which sets it up.</span>`;
       onReady(s.key && s.sdk, s);
     };
     $(".sv", box).onclick = async () => {
-      try { await api("/api/ai/key", { key: $(".k", box).value }); $(".k", box).value = ""; await refresh(); }
-      catch (err) { $(".kmsg", box).className = "status kmsg error"; $(".kmsg", box).textContent = err.message; }
+      const k = $(".k", box).value.trim();
+      try {
+        if (STATIC_SITE) {
+          if (!/^sk-ant-\S{20,}$/.test(k)) throw new Error("That doesn't look like an Anthropic API key (they start with sk-ant-).");
+          setKey(k);
+        } else await api("/api/ai/key", { key: k });
+        $(".k", box).value = ""; await refresh();
+      } catch (err) { $(".kmsg", box).className = "status kmsg error"; $(".kmsg", box).textContent = err.message; }
     };
+    $(".forget", forget).onclick = () => { setKey(""); refresh(); };
     refresh().catch(() => {});
+  }
+
+  /** Public site: call Claude from the browser with the visitor's own key. */
+  async function generateInBrowser(toolId, fields) {
+    const spec = (await loadPrompts())[toolId];
+    const parts = spec.fields.map((n) => [n, String(fields[n] || "").trim()]).filter(([, v]) => v).map(([n, v]) => `<${n}>\n${v.slice(0, 20000)}\n</${n}>`);
+    if (!parts.length) throw new Error("Fill in at least the main box first.");
+    const { default: Anthropic } = await import(SDK);
+    const client = new Anthropic({ apiKey: getKey(), dangerouslyAllowBrowser: true });
+    let res;
+    try {
+      res = await client.beta.messages.create({
+        model: MODEL, max_tokens: 16000, system: spec.system, output_config: { effort: spec.effort },
+        betas: ["server-side-fallback-2026-07-01"], fallbacks: "default", // if a safety check declines, retry on a suitable model
+        messages: [{ role: "user", content: "Here are the details, inside tags:\n\n" + parts.join("\n\n") }],
+      });
+    } catch (err) {
+      if (err instanceof Anthropic.AuthenticationError) throw new Error("Your API key wasn't accepted. Use “Forget my API key” below and add it again.");
+      if (err instanceof Anthropic.PermissionDeniedError) throw new Error("Your API key doesn't have access to this model.");
+      if (err instanceof Anthropic.RateLimitError) throw new Error("Too many requests right now. Wait a minute and try again.");
+      if (err instanceof Anthropic.APIConnectionError) throw new Error("Couldn't reach Claude. Check your internet connection.");
+      if (err instanceof Anthropic.APIError && err.status >= 500) throw new Error("Claude is having trouble right now. Try again in a moment.");
+      throw new Error("Request failed: " + (err.message || err));
+    }
+    if (res.stop_reason === "refusal") throw new Error("Claude declined to write this. Try rewording your details.");
+    let text = res.content.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+    if (!text) throw new Error("Claude didn't return any text. Try again.");
+    if (res.stop_reason === "max_tokens") text += "\n\n[cut off: too long]";
+    return text;
   }
 
   /** aiTool({ id, name, desc, icon, server, fields:[{name,label,type,placeholder,rows,items,def}], button }) */
   function aiTool(o) {
-    tool({ cat: "ai", ...o, needsMac: true, render(root) {
+    tool({ cat: "ai", ...o, render(root) {
       const field = (f) => {
         const label = `<div class="label">${esc(f.label)}</div>`;
         if (f.type === "area") return label + `<textarea class="prose" name="${f.name}" placeholder="${esc(f.placeholder || "")}" style="min-height:${(f.rows || 4) * 24}px"></textarea>`;
@@ -50,7 +101,7 @@
         const btn = $(".gen", root), msg = $(".msg", root);
         btn.disabled = true; msg.className = "status msg"; msg.textContent = "Claude is writing… (usually 5–20 seconds)";
         try {
-          const { text } = await api("/api/ai", { tool: o.server, fields: collect() });
+          const text = STATIC_SITE ? await generateInBrowser(o.server, collect()) : (await api("/api/ai", { tool: o.server, fields: collect() })).text;
           $(".res", root).textContent = text; $(".outbox", root).hidden = false; msg.textContent = "";
         } catch (err) { msg.className = "status msg error"; msg.textContent = err.message; }
         btn.disabled = false;

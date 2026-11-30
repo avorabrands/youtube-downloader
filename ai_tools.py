@@ -9,61 +9,10 @@ from pathlib import Path
 MODEL = "claude-opus-5-5"
 KEY_FILE = Path.home() / "Library" / "Application Support" / "Everyday Toolkit" / "anthropic_api_key"
 
-TOOLS = {
-    "youtube-title": {
-        "effort": "low",
-        "system": (
-            "You write YouTube video titles that earn clicks honestly. Given details about a video, "
-            "write 10 distinct title options. Rules: each under 70 characters; put the main keyword "
-            "near the start when one is given; vary the angle (curiosity, benefit, number/list, "
-            "how-to, bold claim, question); no clickbait the video can't deliver; at most one "
-            "word in ALL CAPS per title; no emojis unless the style asks for them. Output only the "
-            "numbered list, one title per line, with nothing before or after."
-        ),
-        "fields": ["topic", "keyword", "audience", "style"],
-    },
-    "youtube-description": {
-        "effort": "low",
-        "system": (
-            "You write YouTube video descriptions that help viewers and search. Structure: "
-            "1) two opening lines that hook and include the main keyword (these show before "
-            "'...more'); 2) a short paragraph on what the viewer will learn or see; 3) a "
-            "'Chapters' section with 0:00 Intro and plausible placeholder chapters in brackets "
-            "for the creator to fill in, only if chapters were requested; 4) the links given, "
-            "each on its own line with a label; 5) a one-line call to action; 6) three relevant "
-            "hashtags on the last line. Plain text only, no markdown. Output only the description."
-        ),
-        "fields": ["title", "summary", "keyword", "links", "chapters"],
-    },
-    "blog-to-social": {
-        "effort": "low",
-        "system": (
-            "You repurpose blog posts into social media posts that sound like a person, not a "
-            "brand bot. For each platform requested, write one ready-to-post piece that fits the "
-            "platform: X/Twitter as a thread of up to 6 posts, each under 280 characters, "
-            "numbered like 1/; LinkedIn as one post with a strong first line, short paragraphs and "
-            "at most 3 hashtags; Instagram as a caption with a hook, line breaks and 5-10 hashtags "
-            "at the end; Facebook as a friendly post of 2-4 short paragraphs. Keep facts from the "
-            "blog accurate and don't invent statistics. Put a heading line like '=== LinkedIn ===' "
-            "before each platform's post. Plain text, no markdown."
-        ),
-        "fields": ["blog", "platforms", "tone"],
-    },
-    "cover-letter": {
-        "effort": "medium",
-        "system": (
-            "You write tailored cover letters. Use only the experience the applicant actually "
-            "gives; never invent employers, degrees, numbers or skills. Connect 2-3 of their "
-            "strongest relevant points to what the job needs, in a confident, specific, human "
-            "voice without clichés like 'I am writing to express my interest'. Match the requested "
-            "tone and length. Format as a letter: greeting (use the hiring manager's name if "
-            "given, otherwise 'Dear Hiring Manager,'), body paragraphs, a short closing, and the "
-            "applicant's name. Where a detail is missing that a real letter needs, leave a clear "
-            "placeholder in [square brackets]. Plain text, no markdown. Output only the letter."
-        ),
-        "fields": ["name", "job_title", "company", "manager", "job_description", "background", "tone", "length"],
-    },
-}
+import json
+
+# Prompts live in static/ai-prompts.json so the browser version of the site uses the same ones.
+TOOLS = json.loads((Path(__file__).resolve().parent / "static" / "ai-prompts.json").read_text())
 
 
 def _sdk():
