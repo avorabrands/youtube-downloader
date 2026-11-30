@@ -38,16 +38,16 @@ done
 [[ -n "$URL" ]] || { echo "Couldn't open the tunnel:"; tail -5 "$TUNNEL_LOG"; exit 1; }
 
 echo "Waiting for $URL to come online…"
-for _ in $(seq 1 60); do
-  curl -fsS -m 5 "$URL/health" >/dev/null 2>&1 && break
-  sleep 2
-done
-curl -fsS -m 5 "$URL/health" >/dev/null || { echo "The tunnel didn't come online. Try again."; exit 1; }
+# Ask Cloudflare's DNS directly: this Mac's own DNS can cache "not found" for a new address for minutes.
+health() { curl -fsS -m 8 --doh-url https://cloudflare-dns.com/dns-query "$URL/health" >/dev/null 2>&1; }
+for _ in $(seq 1 60); do health && break; sleep 2; done
+health || { echo "The tunnel didn't come online. Try again."; exit 1; }
 
 echo "Telling the live site where to find this Mac and redeploying (about 30 seconds)…"
-"${VERCEL[@]}" env add MAC_BACKEND_URL production --value "$URL" --force --no-sensitive --yes --scope "$SCOPE" >/dev/null
+ENV_OUT=$("${VERCEL[@]}" env add MAC_BACKEND_URL --environment production --value "$URL" --force --no-sensitive --yes --scope "$SCOPE" 2>&1 || true)
+grep -qE "Overrode|Added" <<<"$ENV_OUT" || { echo "Couldn't save the address on Vercel:"; echo "$ENV_OUT" | tail -5; exit 1; }
 DEPLOY_OUT=$("${VERCEL[@]}" deploy --prod --yes --scope "$SCOPE" 2>&1) || { echo "$DEPLOY_OUT" | tail -15; exit 1; }
-SITE=$(echo "$DEPLOY_OUT" | grep -oE 'Production URL: https://[^ "]+' | head -1 | sed 's/Production URL: //')
+SITE=$(grep -oE 'Production URL: https://[^ "]+' <<<"$DEPLOY_OUT" | head -1 | sed 's/Production URL: //' || true)
 
 echo
 echo "✅ YouTube downloads on the live site now run through this Mac."
