@@ -130,7 +130,7 @@
       $("form", root).onsubmit = async (e) => {
         e.preventDefault(); const msg = $(".msg", root); msg.className = "status msg"; msg.textContent = "Reading video…"; $(".res", root).innerHTML = "";
         try {
-          const i = await api("/api/info", { url: $("input", root).value.trim(), sizes: false });
+          const i = await api((await backendFor($("input", root).value)) + "/api/info", { url: $("input", root).value.trim(), sizes: false });
           msg.textContent = "";
           const block = (label, text) => `<div class="label">${label}</div><pre class="out">${esc(text || "(none)")}</pre>
             <div class="actions"><button class="soft small" data-copy="${esc(text)}">Copy ${label.toLowerCase()}</button></div>`;
@@ -148,7 +148,7 @@
       $("form", root).onsubmit = async (e) => {
         e.preventDefault(); const msg = $(".msg", root); msg.className = "status msg"; msg.textContent = "Reading channel… (this can take 20 seconds)"; $(".res", root).innerHTML = "";
         try {
-          const c = await api("/api/channel", { url: $("input", root).value.trim() });
+          const c = await api((await backendFor($("input", root).value)) + "/api/channel", { url: $("input", root).value.trim() });
           msg.textContent = "";
           const views = c.videos.map((v) => v.views || 0);
           const total = views.reduce((a, b) => a + b, 0);
@@ -251,7 +251,7 @@
       $("form", root).onsubmit = async (e) => {
         e.preventDefault(); const msg = $(".msg", root); msg.className = "status msg"; msg.textContent = "Reading video…"; $(".res", root).innerHTML = "";
         try {
-          const i = await api("/api/info", { url: $("input", root).value.trim(), sizes: false });
+          const i = await api((await backendFor($("input", root).value)) + "/api/info", { url: $("input", root).value.trim(), sizes: false });
           msg.textContent = "";
           const title = i.title || "", desc = i.description || "", tags = i.tags || [];
           const kw = ($(".kw", root).value.trim() || "").toLowerCase();

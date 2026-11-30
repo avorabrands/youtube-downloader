@@ -172,7 +172,7 @@ function progressUI(host) {
       if (pct >= 0) fill.style.width = pct + "%";
       status.className = "status"; status.textContent = text;
     },
-    done(id, s) {
+    done(id, s, base = "") {
       let text = "Done — " + s.filename;
       if (s.size) {
         text += " · " + human(s.size, false);
@@ -180,7 +180,7 @@ function progressUI(host) {
       }
       if (s.count > 1) text += ` · ${s.count} files in a zip`;
       if (s.pages > 1) text += ` · ${s.pages} pages in a zip`;
-      this.show(text, 100); save.href = "/api/file?id=" + id; save.hidden = false;
+      this.show(text, 100); save.href = base + "/api/file?id=" + id; save.removeAttribute("download"); save.hidden = false;
     },
     doneBlob(blob, name, inputSize, pages) {
       let text = `Done — ${name} · ${human(blob.size, false)}`;
@@ -194,12 +194,12 @@ function progressUI(host) {
   };
 }
 
-function pollJob(id, ui, describe) {
+function pollJob(id, ui, describe, base = "") {
   return new Promise((resolve) => {
     const tick = async () => {
       try {
-        const s = await api("/api/status?id=" + id);
-        if (s.state === "done") { ui.done(id, s); return resolve(s); }
+        const s = await api(base + "/api/status?id=" + id);
+        if (s.state === "done") { ui.done(id, s, base); return resolve(s); }
         if (s.state === "error") { ui.fail(s.error); return resolve(null); }
         ui.show(describe(s), s.percent);
         setTimeout(tick, 600);
@@ -207,6 +207,30 @@ function pollJob(id, ui, describe) {
     };
     tick();
   });
+}
+
+/* ---------------- YouTube on the public site goes through the owner's Mac ---------------- */
+const MAC_BACKEND = String(window.MAC_BACKEND || "").replace(/\/+$/, "");
+const isYouTube = (u) => /^https?:\/\/((www|m|music)\.)?(youtube\.com|youtu\.be)\//i.test(String(u).trim());
+let macCheck = null;
+async function macOnline() {
+  if (!MAC_BACKEND) return false;
+  if (macCheck && Date.now() - macCheck.at < 20000) return macCheck.ok;
+  let ok = false;
+  try {
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 6000);
+    ok = (await fetch(MAC_BACKEND + "/health", { signal: ctl.signal })).ok; clearTimeout(t);
+  } catch (_) { ok = false; }
+  macCheck = { ok, at: Date.now() };
+  return ok;
+}
+/** Where to send a request about this link: "" = this site's own server, or the Mac gateway for YouTube. */
+async function backendFor(url) {
+  if (!STATIC_SITE || !isYouTube(url)) return "";
+  if (await macOnline()) return MAC_BACKEND;
+  throw new Error(MAC_BACKEND
+    ? "YouTube downloads are offline right now because the computer that runs them is switched off. Please try again later."
+    : "YouTube downloads aren't available on this site yet.");
 }
 
 /* ---------------- builder: download from a link ---------------- */
@@ -219,7 +243,6 @@ const QLABELS = { 4320: "8K", 2160: "4K", 1440: "2K", 1080: "Full HD", 720: "HD"
 function downloaderTool(o) {
   return tool({
     ...o,
-    needsMac: true,
     render(root) {
       root.innerHTML = `<form class="row"><input type="url" placeholder="${esc(o.placeholder || "Paste a link…")}" required>
           <button type="submit">${o.mode === "images" ? "Download" : "Get " + (o.mode === "audio" ? "audio" : "video")}</button></form>
@@ -228,31 +251,57 @@ function downloaderTool(o) {
         ${o.mode === "images" ? `<div class="prog"></div>` : ""}
         ${o.note ? `<div class="notice">${o.note}</div>` : ""}`;
       const form = $("form", root), input = $("input[type=url]", root), lookup = $(".lookup", root), card = $(".info", root);
+      const busy = (text) => { card.hidden = true; lookup.className = "status lookup"; lookup.textContent = text; };
+      const fail = (err) => { lookup.className = "status lookup error"; lookup.textContent = err.message; };
 
-      if (STATIC_SITE) {
-        // Public site: the server only finds the media; the browser downloads it straight from the source.
-        form.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          const btn = $("button", form); btn.disabled = true;
-          card.hidden = true; lookup.className = "status lookup"; lookup.textContent = "Reading the link… (can take 20 seconds)";
+      /** Full flow (desktop, or YouTube via the Mac gateway): pick a quality, download, save. */
+      async function fullFlow(url, base) {
+        busy(base ? "Reading the video… (through the YouTube downloader)" : "Reading the link…");
+        const info = await api(base + "/api/info", { url, sizes: o.mode !== "audio" });
+        const sub = (label, k) => [label, info.sizes && info.sizes[k] ? human(info.sizes[k]) : ""].filter(Boolean).join(" · ");
+        const radio = (v, text, s, checked) => `<label class="opt"><input type="radio" name="q" value="${v}" ${checked ? "checked" : ""}><span>${text}${s ? ` <small>${s}</small>` : ""}</span></label>`;
+        const choices = o.mode === "audio"
+          ? radio("audio", "MP3 audio", info.seconds ? human(info.seconds * 245000 / 8) : "", true)
+          : radio("best", "Best", sub("highest", "best"), true)
+            + info.heights.map((hh) => radio(hh, hh + "p", sub(QLABELS[hh], String(hh)))).join("")
+            + radio("audio", "Audio", sub("mp3", "audio"));
+        card.innerHTML = `<div class="video">${info.thumbnail ? `<img src="${esc(info.thumbnail)}" alt="" referrerpolicy="no-referrer">` : ""}
+            <div><h3>${esc(info.title || "Untitled")}</h3><div class="meta">${esc([info.channel, info.duration].filter(Boolean).join(" · "))}</div></div></div>
+          <div class="label">${o.mode === "audio" ? "Format" : "Quality"}</div><div class="options">${choices}</div>
+          <button class="go dl">Download</button><div class="prog"></div>
+          ${base ? `<div class="hint">When it's ready, click “Save file”. Files are kept for one hour.</div>` : ""}`;
+        card.hidden = false; lookup.textContent = "";
+        const ui = progressUI($(".prog", card));
+        $(".dl", card).addEventListener("click", async (ev) => {
+          const b = ev.currentTarget; b.disabled = true; ui.reset(); ui.show("Starting…", 0);
           try {
-            const info = await api("/api/links", { url: input.value.trim(), mode: o.mode });
-            const items = info.downloads.filter((d) => o.mode !== "audio" || d.kind === "audio");
-            if (!items.length) throw new Error("No downloadable file found at that link.");
-            card.innerHTML = `${info.title ? `<div class="video">${info.thumbnail ? `<img src="${esc(info.thumbnail)}" alt="" referrerpolicy="no-referrer">` : ""}
-                <div><h3>${esc(info.title)}</h3><div class="meta">${esc([info.channel, info.duration].filter(Boolean).join(" · "))}</div></div></div>` : ""}
-              <div class="label">Downloads</div><div class="list">${items.map((d) => `<div class="item"><span><b>${esc(d.label)}</b>
-                <small class="meta">${esc([d.ext && d.ext.toUpperCase(), d.size ? human(d.size) : ""].filter(Boolean).join(" · "))}</small></span>
-                <a class="btn small" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer" download>Download</a></div>`).join("")}</div>
-              <div class="hint">If it opens in a new tab instead of downloading, right-click (or long-press) it and choose “Save video as…”. On the public site, picture and sound come as one file up to the best combined quality the site offers; the desktop version can merge separate HD/4K streams.</div>`;
-            card.hidden = false; lookup.textContent = "";
-          } catch (err) { lookup.className = "status lookup error"; lookup.textContent = err.message; }
-          btn.disabled = false;
+            const { id } = await api(base + "/api/download", { url, quality: $("input[name=q]:checked", card).value });
+            await pollJob(id, ui, (s) => {
+              if (s.state === "processing") return "Finishing up…";
+              if (s.state !== "downloading") return "Starting…";
+              return `${s.part > 1 ? "Audio: " : ""}${s.percent.toFixed(1)}% · ${s.speed} · ${s.eta} left`;
+            }, base);
+          } catch (err) { ui.fail(err.message); }
+          b.disabled = false;
         });
-        return;
       }
 
-      if (o.mode === "images") {
+      /** Public site, other sites: the server finds the media; the browser downloads it straight from the source. */
+      async function linkFlow(url) {
+        busy("Reading the link… (can take 20 seconds)");
+        const info = await api("/api/links", { url, mode: o.mode });
+        const items = info.downloads.filter((d) => o.mode !== "audio" || d.kind === "audio");
+        if (!items.length) throw new Error("No downloadable file found at that link.");
+        card.innerHTML = `${info.title ? `<div class="video">${info.thumbnail ? `<img src="${esc(info.thumbnail)}" alt="" referrerpolicy="no-referrer">` : ""}
+            <div><h3>${esc(info.title)}</h3><div class="meta">${esc([info.channel, info.duration].filter(Boolean).join(" · "))}</div></div></div>` : ""}
+          <div class="label">Downloads</div><div class="list">${items.map((d) => `<div class="item"><span><b>${esc(d.label)}</b>
+            <small class="meta">${esc([d.ext && d.ext.toUpperCase(), d.size ? human(d.size) : ""].filter(Boolean).join(" · "))}</small></span>
+            <a class="btn small" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer" download>Download</a></div>`).join("")}</div>
+          <div class="hint">If it opens in a new tab instead of downloading, right-click (or long-press) it and choose “Save video as…”.</div>`;
+        card.hidden = false; lookup.textContent = "";
+      }
+
+      if (o.mode === "images" && !STATIC_SITE) {
         const ui = progressUI($(".prog", root));
         form.addEventListener("submit", async (e) => {
           e.preventDefault(); ui.reset();
@@ -268,42 +317,13 @@ function downloaderTool(o) {
 
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const url = input.value.trim();
-        const btn = $("button", form); btn.disabled = true;
-        card.hidden = true; lookup.className = "status lookup"; lookup.textContent = "Reading the link…";
+        const url = input.value.trim(), btn = $("button", form);
+        btn.disabled = true;
         try {
-          const info = await api("/api/info", { url, sizes: o.mode !== "audio" });
-          const sub = (label, k) => [label, info.sizes && info.sizes[k] ? human(info.sizes[k]) : ""].filter(Boolean).join(" · ");
-          const radio = (v, text, s, checked) => `<label class="opt"><input type="radio" name="q" value="${v}" ${checked ? "checked" : ""}><span>${text}${s ? ` <small>${s}</small>` : ""}</span></label>`;
-          let choices = "";
-          if (o.mode === "audio") {
-            choices = radio("audio", "MP3 audio", info.seconds ? human(info.seconds * 245000 / 8) : "", true);
-          } else {
-            choices = radio("best", "Best", sub("highest", "best"), true)
-              + info.heights.map((h) => radio(h, h + "p", sub(QLABELS[h], String(h)))).join("")
-              + radio("audio", "Audio", sub("mp3", "audio"));
-          }
-          card.innerHTML = `<div class="video">${info.thumbnail ? `<img src="${esc(info.thumbnail)}" alt="" referrerpolicy="no-referrer">` : ""}
-              <div><h3>${esc(info.title || "Untitled")}</h3><div class="meta">${esc([info.channel, info.duration].filter(Boolean).join(" · "))}</div></div></div>
-            <div class="label">${o.mode === "audio" ? "Format" : "Quality"}</div><div class="options">${choices}</div>
-            <button class="go dl">Download</button><div class="prog"></div>`;
-          card.hidden = false; lookup.textContent = "";
-          const ui = progressUI($(".prog", card));
-          $(".dl", card).addEventListener("click", async (ev) => {
-            const b = ev.currentTarget; b.disabled = true; ui.reset(); ui.show("Starting…", 0);
-            try {
-              const { id } = await api("/api/download", { url, quality: $("input[name=q]:checked", card).value });
-              await pollJob(id, ui, (s) => {
-                if (s.state === "processing") return "Finishing up…";
-                if (s.state !== "downloading") return "Starting…";
-                return `${s.part > 1 ? "Audio: " : ""}${s.percent.toFixed(1)}% · ${s.speed} · ${s.eta} left`;
-              });
-            } catch (err) { ui.fail(err.message); }
-            b.disabled = false;
-          });
-        } catch (err) {
-          lookup.className = "status lookup error"; lookup.textContent = err.message;
-        }
+          if (!STATIC_SITE) await fullFlow(url, "");
+          else if (isYouTube(url) && o.mode !== "images") { busy("Connecting to the YouTube downloader…"); await fullFlow(url, await backendFor(url)); }
+          else await linkFlow(url);
+        } catch (err) { fail(err); }
         btn.disabled = false;
       });
     },
