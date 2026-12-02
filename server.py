@@ -425,4 +425,8 @@ if __name__ == "__main__":
             print(f"(To restart it, stop the other copy first: lsof -ti tcp:{PORT} | xargs kill)")
             raise SystemExit(0)
         raise
-    httpd.serve_forever()
+    print("Open that address in your browser. Keep this window open; press Ctrl-C to stop.", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
